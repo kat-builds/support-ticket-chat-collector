@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Conversation Collector for Zendesk & LiveChat
-// @namespace    https://katrinaops.com
-// @version      2.2.3
+// @namespace    https://katrinas.page
+// @version      2.2.4
 // @description  Collect Zendesk tickets and LiveChat / Text.com transcripts as clean Markdown for QA reviews and AI analysis.
-// @author       Katrina Lin
-// @homepageURL  https://katrinaops.com
-// @downloadURL  https://katrinaops.com/tools/conversation-collector.user.js
-// @updateURL    https://katrinaops.com/tools/conversation-collector.user.js
+// @author       Katrina L
+// @homepageURL  https://katrinas.page
+// @downloadURL  https://katrinas.page/tools/conversation-collector.user.js
+// @updateURL    https://katrinas.page/tools/conversation-collector.user.js
 // @match        https://*.zendesk.com/agent/*
 // @match        https://*.livechat.com/*
 // @match        https://*.livechatinc.com/*
@@ -378,15 +378,15 @@
 	// ===========================================================================
 
 	function getLiveChatId() {
-		// 1. Path segment under /chats, /archives, /tickets
+		// 1. Match the chat ID after route containers, including /chats/archive/ID.
 		const pathMatch = location.pathname.match(
-			/(?:chats|archives|tickets)\/(?:[0-9]+\/)?([A-Za-z0-9_-]+)/i,
+			/\/(?:chats|archives?|tickets)\/(?:archives?\/)?(?:[0-9]+\/)?([A-Za-z0-9_-]+)(?:\/|$)/i,
 		);
 
 		if (
 			pathMatch &&
 			pathMatch[1] &&
-			!/^(chats|archives|tickets|all|unread|mine|trash)$/i.test(pathMatch[1])
+			!/^(chats|archives?|tickets|all|unread|mine|trash)$/i.test(pathMatch[1])
 		) {
 			return pathMatch[1];
 		}
@@ -424,7 +424,7 @@
 			return idMatch[1];
 		}
 
-		return `LC-${simpleHash(location.pathname)}`;
+		return `LC-${simpleHash(location.pathname + location.search + location.hash)}`;
 	}
 
 	function getLiveChatTitle() {
@@ -451,9 +451,9 @@
 				const profile = group.querySelector('[aria-label*="profile"]');
 
 				if (profile) {
-					const match = (
-						profile.getAttribute("aria-label") || ""
-					).match(/View\s+(.+?)'s\s+profile/i);
+					const match = (profile.getAttribute("aria-label") || "").match(
+						/View\s+(.+?)'s\s+profile/i,
+					);
 
 					if (match && match[1]) {
 						return cleanText(match[1]);
@@ -545,9 +545,7 @@
 				}
 
 				if (!speaker) {
-					const profileTrigger = group.querySelector(
-						'[aria-label*="profile"]',
-					);
+					const profileTrigger = group.querySelector('[aria-label*="profile"]');
 
 					if (profileTrigger) {
 						const match = (
@@ -608,11 +606,7 @@
 						'img:not([class*="avatar"]), a[href]',
 					);
 
-					if (
-						extraAttachment &&
-						textEl &&
-						!textEl.contains(extraAttachment)
-					) {
+					if (extraAttachment && textEl && !textEl.contains(extraAttachment)) {
 						const attText = extractLiveChatAttachment(extraAttachment);
 
 						if (attText) {

@@ -12,6 +12,9 @@ It can also mask emails and phone numbers in the exported content.
 
 ## What's New
 
+### v2.2.4
+- **Distinct Text.com chats**: Fixes chat ID detection for `/chats/archive/ID` links so different archived chats are saved separately. URL-based fallback IDs now include query parameters and fragments.
+
 ### v2.2.3
 - **Text.com interface support**: Full support for LiveChat's new **Text.com** platform (`app.text.com`), including updated chat feed DOM structure, bubble group parsing, and speaker detection.
 - **Accurate Chat ID & customer title detection**: Automatically extracts IDs from Text.com paths (`/chats/...`, `/archives/...`) and captures customer names in export titles.
