@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Conversation Collector for Zendesk & LiveChat
 // @namespace    https://katrinas.page
-// @version      2.2.4
+// @version      2.3.0
 // @description  Collect Zendesk tickets and LiveChat / Text.com transcripts as clean Markdown for QA reviews and AI analysis.
 // @author       Katrina L
 // @homepageURL  https://katrinas.page
@@ -14,6 +14,8 @@
 // @match        https://text.com/*
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
 // @grant        GM_setClipboard
 // @grant        GM_addValueChangeListener
 // @run-at       document-idle
@@ -58,8 +60,14 @@
 	const KEY_ITEMS = "cc_items_v2";
 	const KEY_UI = "cc_ui_v2";
 	const KEY_DAY = "cc_items_day_v2";
+	const KEY_SYNC_REQ = "cc_sync_req_v1";
+	const KEY_SYNC_RESP_PREFIX = "cc_tab_resp_v1_";
 
 	const LEGACY_KEY = "conversation_collector_items";
+
+	const TAB_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+	const COLLECT_ALL_WAIT_MS = 750;
+	const SYNC_RESP_TTL_MS = 30_000;
 
 	const DEFAULT_UI = {
 		open: false,
@@ -743,6 +751,78 @@
 	// SAVE
 	// ===========================================================================
 
+	function extractCurrentConversation() {
+		const ctx = currentContext();
+
+		if (!ctx) {
+			return {
+				ok: false,
+				reason: "no-context",
+				item: null,
+			};
+		}
+
+		let text = "";
+
+		if (PLATFORM === "zendesk") {
+			text = toText(findZendeskConversationRoot());
+		} else {
+			text = getLiveChatConversation();
+		}
+
+		if (!text) {
+			return {
+				ok: false,
+				reason: "no-conversation",
+				item: null,
+			};
+		}
+
+		return {
+			ok: true,
+			reason: null,
+			item: {
+				key: `${PLATFORM}-${ctx.id}`,
+				type: PLATFORM,
+				id: ctx.id,
+				label: ctx.label,
+				title: ctx.title,
+				url: location.href,
+				collectedAt: new Date().toISOString(),
+				mode: "full",
+				text,
+			},
+		};
+	}
+
+	function mergeCollectedItems(existingItems, incomingItems) {
+		const merged = Array.isArray(existingItems) ? [...existingItems] : [];
+		const uniqueIncoming = [];
+		const seenIncoming = new Set();
+
+		for (const item of incomingItems || []) {
+			if (!item || !item.key || seenIncoming.has(item.key)) {
+				continue;
+			}
+
+			seenIncoming.add(item.key);
+			uniqueIncoming.push(item);
+
+			const index = merged.findIndex((existing) => existing.key === item.key);
+
+			if (index >= 0) {
+				merged[index] = item;
+			} else {
+				merged.push(item);
+			}
+		}
+
+		return {
+			merged,
+			uniqueIncoming,
+		};
+	}
+
 	function upsert(item) {
 		const items = getItems();
 
@@ -765,45 +845,25 @@
 	}
 
 	function collectConversation() {
-		const ctx = currentContext();
+		const result = extractCurrentConversation();
 
-		if (!ctx) {
-			toast(
-				PLATFORM === "zendesk" ? "Open a ticket first." : "Open a chat first.",
-				"error",
-			);
-
-			return;
-		}
-
-		let text = "";
-
-		if (PLATFORM === "zendesk") {
-			text = toText(findZendeskConversationRoot());
-		} else {
-			text = getLiveChatConversation();
-		}
-
-		if (!text) {
-			toast(
-				"No conversation found here. Select the messages and use Save selected text instead.",
-				"error",
-			);
+		if (!result.ok) {
+			if (result.reason === "no-context") {
+				toast(
+					PLATFORM === "zendesk" ? "Open a ticket first." : "Open a chat first.",
+					"error",
+				);
+			} else {
+				toast(
+					"No conversation found here. Select the messages and use Save selected text instead.",
+					"error",
+				);
+			}
 
 			return;
 		}
 
-		upsert({
-			key: `${PLATFORM}-${ctx.id}`,
-			type: PLATFORM,
-			id: ctx.id,
-			label: ctx.label,
-			title: ctx.title,
-			url: location.href,
-			collectedAt: new Date().toISOString(),
-			mode: "full",
-			text,
-		});
+		upsert(result.item);
 	}
 
 	function collectSelection() {
@@ -942,6 +1002,16 @@
 
 	const today = () => localDayKey();
 
+	function exportFilename(count, ext, now = new Date()) {
+		const year = now.getFullYear();
+		const month = String(now.getMonth() + 1).padStart(2, "0");
+		const day = String(now.getDate()).padStart(2, "0");
+		const hours = String(now.getHours()).padStart(2, "0");
+		const minutes = String(now.getMinutes()).padStart(2, "0");
+
+		return `${year}-${month}-${day}-${hours}${minutes}-${count}ticket.${ext}`;
+	}
+
 	// ===========================================================================
 	// ICONS
 	// ===========================================================================
@@ -1077,6 +1147,13 @@
     .quick {
       padding: 0 14px 0 9px;
       min-width: 108px;
+    }
+
+    .quick-all {
+      padding: 0 11px;
+      border-left: 1px solid var(--line) !important;
+      font-size: 12.5px;
+      white-space: nowrap;
     }
 
     .clear-count {
@@ -1233,6 +1310,12 @@
       display: grid;
       gap: 8px;
       padding: 2px 14px 14px;
+    }
+
+    .actions-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
     }
 
     .btn {
@@ -1558,6 +1641,32 @@
         </button>
 
         <button
+          class="quick-all"
+          type="button"
+          data-ref="quickAllCopy"
+          title="Collect & copy all open ticket/chat tabs (${SHORTCUT("A")})"
+        >
+          <span
+            data-ref="quickAllCopyText"
+          >
+            Copy tabs
+          </span>
+        </button>
+
+        <button
+          class="quick-all"
+          type="button"
+          data-ref="quickAllDownload"
+          title="Collect & download all open tabs as Markdown"
+        >
+          <span
+            data-ref="quickAllDownloadText"
+          >
+            Download
+          </span>
+        </button>
+
+        <button
           class="clear-count"
           type="button"
           data-ref="quickClear"
@@ -1649,6 +1758,30 @@
           >
             Save this ${NOUN}
           </button>
+
+          <div class="actions-row">
+
+            <button
+              class="btn"
+              type="button"
+              data-action="collect-all-copy"
+              data-ref="saveAllCopyBtn"
+              title="Collect & copy all open tabs (${SHORTCUT("A")})"
+            >
+              Copy open tabs
+            </button>
+
+            <button
+              class="btn"
+              type="button"
+              data-action="collect-all-download"
+              data-ref="saveAllDownloadBtn"
+              title="Collect & download all open tabs as Markdown"
+            >
+              Download .md
+            </button>
+
+          </div>
 
           <div class="alt">
 
@@ -2168,6 +2301,30 @@
 				? `Update saved ${NOUN}`
 				: `Save this ${NOUN}`;
 
+		refs.quickAllCopy.disabled = collectingAllTabs;
+
+		refs.quickAllCopyText.textContent = collectingAllTabs
+			? "Collecting…"
+			: "Copy tabs";
+
+		refs.quickAllDownload.disabled = collectingAllTabs;
+
+		refs.quickAllDownloadText.textContent = collectingAllTabs
+			? "…"
+			: "Download";
+
+		refs.saveAllCopyBtn.disabled = collectingAllTabs;
+
+		refs.saveAllCopyBtn.textContent = collectingAllTabs
+			? "Collecting…"
+			: "Copy open tabs";
+
+		refs.saveAllDownloadBtn.disabled = collectingAllTabs;
+
+		refs.saveAllDownloadBtn.textContent = collectingAllTabs
+			? "Collecting…"
+			: "Download .md";
+
 		refs.mask.checked = !!ui.redact;
 
 		refs.clear.disabled = !items.length;
@@ -2187,6 +2344,156 @@
 		}
 
 		applyPosition();
+	}
+
+	// ===========================================================================
+	// COLLECT ALL OPEN TABS
+	// ===========================================================================
+
+	let collectingAllTabs = false;
+
+	function cleanupStaleSyncResponses(now = Date.now()) {
+		if (
+			typeof GM_listValues !== "function" ||
+			typeof GM_deleteValue !== "function"
+		) {
+			return;
+		}
+
+		for (const key of GM_listValues()) {
+			if (!key.startsWith(KEY_SYNC_RESP_PREFIX)) {
+				continue;
+			}
+
+			const value = GM_getValue(key, null);
+
+			if (
+				!value ||
+				typeof value.respondedAt !== "number" ||
+				now - value.respondedAt > SYNC_RESP_TTL_MS
+			) {
+				GM_deleteValue(key);
+			}
+		}
+	}
+
+	function respondToCollectRequest(request) {
+		if (!request || !request.requestId || request.senderTabId === TAB_ID) {
+			return;
+		}
+
+		const result = extractCurrentConversation();
+
+		GM_setValue(`${KEY_SYNC_RESP_PREFIX}${request.requestId}_${TAB_ID}`, {
+			requestId: request.requestId,
+			tabId: TAB_ID,
+			platform: PLATFORM,
+			url: location.href,
+			status: result.ok ? "ok" : result.reason,
+			item: result.ok ? result.item : null,
+			respondedAt: Date.now(),
+		});
+	}
+
+	async function collectAllOpenTabs(mode = "copy") {
+		if (collectingAllTabs) {
+			return;
+		}
+
+		collectingAllTabs = true;
+		render();
+
+		const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+		const prefix = `${KEY_SYNC_RESP_PREFIX}${requestId}_`;
+
+		try {
+			cleanupStaleSyncResponses();
+
+			const incoming = [];
+			const localResult = extractCurrentConversation();
+
+			if (localResult.ok && localResult.item) {
+				incoming.push(localResult.item);
+			}
+
+			GM_setValue(KEY_SYNC_REQ, {
+				requestId,
+				senderTabId: TAB_ID,
+				requestedAt: Date.now(),
+			});
+
+			await new Promise((resolve) => setTimeout(resolve, COLLECT_ALL_WAIT_MS));
+
+			const responses = [];
+
+			if (typeof GM_listValues === "function") {
+				for (const key of GM_listValues()) {
+					if (!key.startsWith(prefix)) {
+						continue;
+					}
+
+					const value = GM_getValue(key, null);
+
+					if (value && value.requestId === requestId) {
+						responses.push(value);
+					}
+
+					if (typeof GM_deleteValue === "function") {
+						GM_deleteValue(key);
+					}
+				}
+			}
+
+			responses.sort((a, b) => (a.respondedAt || 0) - (b.respondedAt || 0));
+
+			for (const response of responses) {
+				if (response.item) {
+					incoming.push(response.item);
+				}
+			}
+
+			const { merged, uniqueIncoming } = mergeCollectedItems(
+				getItems(),
+				incoming,
+			);
+
+			if (!uniqueIncoming.length) {
+				toast("No open tickets or chats found.", "error");
+				return;
+			}
+
+			setItems(merged);
+
+			const masked = !!getUi().redact;
+			const markdown = buildMarkdown(uniqueIncoming, masked);
+
+			if (mode === "download") {
+				download(
+					exportFilename(uniqueIncoming.length, "md"),
+					markdown,
+					"text/markdown;charset=utf-8",
+				);
+
+				toast(`Downloaded ${uniqueIncoming.length} open tab(s)`, "success");
+				return;
+			}
+
+			const success = await copyText(markdown);
+
+			toast(
+				success
+					? `Copied ${uniqueIncoming.length} open tab(s)`
+					: "Copy failed",
+				success ? "success" : "error",
+			);
+		} finally {
+			collectingAllTabs = false;
+			render();
+		}
+	}
+
+	async function collectAndCopyAllOpenTabs() {
+		return collectAllOpenTabs("copy");
 	}
 
 	// ===========================================================================
@@ -2265,6 +2572,14 @@
 				collectConversation();
 				break;
 
+			case "collect-all-copy":
+				await collectAllOpenTabs("copy");
+				break;
+
+			case "collect-all-download":
+				await collectAllOpenTabs("download");
+				break;
+
 			case "selection":
 				collectSelection();
 				break;
@@ -2300,7 +2615,7 @@
 
 			case "md":
 				download(
-					`conversations-${today()}.md`,
+					exportFilename(items.length, "md"),
 					buildMarkdown(items, masked),
 					"text/markdown;charset=utf-8",
 				);
@@ -2310,7 +2625,7 @@
 
 			case "json":
 				download(
-					`conversations-${today()}.json`,
+					exportFilename(items.length, "json"),
 					buildJson(items, masked),
 					"application/json",
 				);
@@ -2361,6 +2676,20 @@
 	// saved current ticket/chat   -> COPY ALL
 	refs.quickMain.addEventListener("click", unlessDragged(handleQuickMain));
 
+	refs.quickAllCopy.addEventListener(
+		"click",
+		unlessDragged(() => {
+			collectAllOpenTabs("copy");
+		}),
+	);
+
+	refs.quickAllDownload.addEventListener(
+		"click",
+		unlessDragged(() => {
+			collectAllOpenTabs("download");
+		}),
+	);
+
 	// Middle number:
 	// click once -> red confirmation
 	// click again -> clear
@@ -2410,6 +2739,10 @@
 				event.preventDefault();
 
 				collectSelection();
+			} else if (event.code === "KeyA") {
+				event.preventDefault();
+
+				collectAndCopyAllOpenTabs();
 			}
 		},
 		true,
@@ -2426,6 +2759,12 @@
 			if (remote) {
 				resetQuickClear();
 				render();
+			}
+		});
+
+		GM_addValueChangeListener(KEY_SYNC_REQ, (_name, _old, next, remote) => {
+			if (remote && next) {
+				respondToCollectRequest(next);
 			}
 		});
 	}

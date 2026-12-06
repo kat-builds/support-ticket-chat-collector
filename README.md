@@ -12,6 +12,10 @@ It can also mask emails and phone numbers in the exported content.
 
 ## What's New
 
+### v2.3.0
+- **One-click copy or download all open tabs**: Use **Copy tabs** / **Download** on the launcher, **Copy open tabs** / **Download .md** in the panel, or press **Alt + Shift + A** to gather all currently open Zendesk ticket and LiveChat / Text.com browser tabs in one go.
+- **Timestamped export filename with count**: Downloaded files use `YYYY-MM-DD-HHMM-<count>ticket.md` (for example `2026-12-06-1922-7ticket.md`) and `.json` for JSON exports.
+
 ### v2.2.4
 - **Distinct Text.com chats**: Fixes chat ID detection for `/chats/archive/ID` links so different archived chats are saved separately. URL-based fallback IDs now include query parameters and fragments.
 
@@ -67,6 +71,7 @@ The optional masking feature can hide likely email addresses and phone numbers b
 You can also use:
 
 - **Alt + Shift + C** — save the current ticket or chat
+- **Alt + Shift + A** — collect and copy all open ticket/chat tabs
 - **Alt + Shift + S** — save selected text
 
 On Mac, the interface shows the equivalent Option + Shift shortcuts.
